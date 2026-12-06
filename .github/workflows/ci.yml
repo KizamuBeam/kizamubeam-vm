@@ -41,3 +41,26 @@ jobs:
 
       - name: Virtual Machine tests
         run: npm test
+
+  # the release builds on macOS and Windows; check the core there too (pseudo terminals differ per OS)
+  core:
+    name: core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Core tests
+        working-directory: src-tauri
+        run: cargo test -p kizamubeam-vm-core
