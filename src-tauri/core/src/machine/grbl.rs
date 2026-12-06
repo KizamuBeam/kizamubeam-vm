@@ -19,6 +19,8 @@ impl Machine {
     pub(super) fn grbl_welcome(&self) -> String {
         match self.cfg.firmware {
             Firmware::Grbl => "Grbl 1.1h ['$' for help]".into(),
+            Firmware::GrblEsp32 => "Grbl 1.3a ['$' for help]".into(),
+            Firmware::Grblhal => "GrblHAL 1.1f ['$' or '$HELP' for help]".into(),
             Firmware::Fluidnc => {
                 format!("Grbl 3.7 [FluidNC v{FLUIDNC_VERSION} (KizamuBeam VM) '$' for help]")
             }
@@ -32,30 +34,36 @@ impl Machine {
                 self.realtime(id, b);
                 continue;
             }
+            if b == b'\r' {
+                continue;
+            }
             let rx_max = self.cfg.rx_buffer;
             let c = self.clients.get_mut(&id).unwrap();
-            match b {
-                b'\n' => {
-                    let raw = std::mem::take(&mut c.partial);
-                    // GRBL drops non-ASCII (umlauts in comments); so do we
-                    let line: String = raw
-                        .iter()
-                        .filter(|b| b.is_ascii())
-                        .map(|&b| b as char)
-                        .collect();
-                    c.lines.push_back(line);
-                }
-                b'\r' => {}
-                _ => {
-                    c.partial.push(b);
-                }
-            }
-            if b != b'\r' {
-                c.rx_used += 1;
-                if c.rx_used > rx_max && !c.overflow_warned && id != LOCAL {
+            if c.lossy && c.rx_used >= rx_max {
+                // serial interrupt with a full buffer: the character is gone (newlines too, so
+                // two lines run together)
+                if !c.overflow_warned {
                     c.overflow_warned = true;
                     self.warn("rxOverflow", Some(id));
                 }
+                continue;
+            }
+            if b == b'\n' {
+                let raw = std::mem::take(&mut c.partial);
+                // GRBL drops non-ASCII (umlauts in comments); so do we
+                let line: String = raw
+                    .iter()
+                    .filter(|b| b.is_ascii())
+                    .map(|&b| b as char)
+                    .collect();
+                c.lines.push_back(line);
+            } else {
+                c.partial.push(b);
+            }
+            c.rx_used += 1;
+            if c.rx_used > rx_max && !c.overflow_warned && id != LOCAL {
+                c.overflow_warned = true;
+                self.warn("rxOverflow", Some(id));
             }
         }
     }
@@ -212,10 +220,11 @@ impl Machine {
 
     pub(super) fn grbl_line(&mut self, id: ClientId, raw: &str) {
         let trimmed = raw.trim();
-        let max = if self.cfg.firmware == Firmware::Grbl {
-            GRBL_LINE_MAX
-        } else {
-            FLUID_LINE_MAX
+        // longest line the firmware accepts (LINE_BUFFER_SIZE - 1)
+        let max = match self.cfg.firmware {
+            Firmware::Grbl => 80,
+            Firmware::GrblEsp32 | Firmware::Fluidnc => 255,
+            Firmware::Grblhal => 256,
         };
         let reply = if raw.len() > max {
             Reply::Err(err::OVERFLOW)
@@ -256,6 +265,8 @@ impl Machine {
 
     fn system(&mut self, id: ClientId, line: &str) -> Reply {
         let fluid = self.cfg.firmware == Firmware::Fluidnc;
+        // ESP32 firmwares know motor commands ($MD/$ME) and [ESP…] commands
+        let esp32 = matches!(self.cfg.firmware, Firmware::Fluidnc | Firmware::GrblEsp32);
         let busy = !matches!(self.state, State::Idle | State::Alarm(_));
         let upper = line.to_ascii_uppercase();
         if let Some(j) = upper.strip_prefix("$J=") {
@@ -322,6 +333,16 @@ impl Machine {
             "$I" => {
                 return Reply::Ok(match self.cfg.firmware {
                     Firmware::Grbl => vec!["[VER:1.1h.20190825:KizamuBeam Virtual Machine]".into(), format!("[OPT:VL,{},{}]", self.cfg.planner_blocks, self.cfg.rx_buffer + 1)],
+                    Firmware::GrblEsp32 => vec![
+                        "[VER:1.3a.20210424:KizamuBeam Virtual Machine]".into(),
+                        format!("[OPT:VNMZHSL,{},{}]", self.cfg.planner_blocks, self.cfg.rx_buffer + 1),
+                    ],
+                    Firmware::Grblhal => vec![
+                        "[VER:1.1f.20240414:KizamuBeam Virtual Machine]".into(),
+                        format!("[OPT:VNMSL,{},{},3,0]", self.cfg.planner_blocks, self.cfg.rx_buffer + 1),
+                        "[NEWOPT:ENUMS,RT+,HOME,SED]".into(),
+                        "[FIRMWARE:grblHAL]".into(),
+                    ],
                     Firmware::Fluidnc => vec![
                         format!("[VER:3.7 FluidNC v{FLUIDNC_VERSION}:]"),
                         "[OPT:PHW]".into(),
@@ -355,6 +376,7 @@ impl Machine {
             }
             "$H" | "$HOME" => return self.home(),
             "$SLP" | "$SLEEP" => {
+                self.motors_off();
                 self.state = State::Sleep;
                 return Reply::Ok(vec!["[MSG:Sleeping]".into()]);
             }
@@ -385,6 +407,23 @@ impl Machine {
                 return Reply::Ok(vec![]);
             }
             _ => {}
+        }
+        if esp32 {
+            match upper.as_str() {
+                "$MD" | "$MOTORS/DISABLE" => {
+                    if busy {
+                        return Reply::Err(err::IDLE_ERROR);
+                    }
+                    self.motors_off();
+                    return Reply::Ok(vec![]);
+                }
+                "$ME" | "$MOTORS/ENABLE" => {
+                    self.motors_on = true;
+                    self.still = 0.0;
+                    return Reply::Ok(vec![]);
+                }
+                _ => {}
+            }
         }
         if fluid {
             match upper.as_str() {
@@ -436,8 +475,18 @@ impl Machine {
     }
 
     fn esp(&mut self, line: &str) -> Reply {
-        if self.cfg.firmware != Firmware::Fluidnc {
-            return Reply::Err(err::EXPECTED_COMMAND_LETTER);
+        match self.cfg.firmware {
+            Firmware::Fluidnc => {}
+            Firmware::GrblEsp32 => {
+                if line.to_ascii_uppercase().starts_with("[ESP800]") {
+                    return Reply::Ok(vec![format!(
+                        "FW version:1.3a # FW target:grbl-embedded # FW HW:Direct SD # primary sd:/sd # secondary sd:none # authentication:no # webcommunication: Sync: {} # hostname:kizamubeam-vm # axis:3",
+                        self.cfg.ws_port
+                    )]);
+                }
+                return Reply::Ok(vec![]);
+            }
+            _ => return Reply::Err(err::EXPECTED_COMMAND_LETTER),
         }
         if line.to_ascii_uppercase().starts_with("[ESP800]") {
             return Reply::Ok(vec![format!(

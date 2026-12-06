@@ -1,0 +1,16 @@
+{
+  "id": "generic.grbl-esp32",
+  "vendor": "Generic",
+  "name": "Grbl_Esp32",
+  "verified": false,
+  "source": "Grbl_Esp32 1.3a (github.com/bdring/Grbl_Esp32): 256-byte receive buffer, 16 planner blocks, 255-character lines, Telnet on port 23 with one client, $MD/$ME motor commands",
+  "config": {
+    "firmware": "grblesp32",
+    "rxBuffer": 255,
+    "plannerBlocks": 16,
+    "telnetPort": 23,
+    "telnetMaxClients": 1,
+    "wsEnabled": false,
+    "serialBaud": 115200
+  }
+}

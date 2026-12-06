@@ -19,8 +19,6 @@ pub type ClientId = u32;
 pub const LOCAL: ClientId = 0;
 
 pub const FLUIDNC_VERSION: &str = "3.7.12";
-const GRBL_LINE_MAX: usize = 80;
-const FLUID_LINE_MAX: usize = 255;
 /// How many segments/events may wait to be fetched
 const SEGMENT_CAP: usize = 400_000;
 const EVENT_CAP: usize = 20_000;
@@ -97,6 +95,8 @@ pub struct Snapshot {
     pub planner_used: usize,
     pub planner_size: usize,
     pub homed: bool,
+    /// stepper motors powered (hold the head)
+    pub motors_on: bool,
     pub alarm: Option<u8>,
     /// Run time of the current or last job in s
     pub job_time: f64,
@@ -203,6 +203,8 @@ struct Client {
     overflow_warned: bool,
     /// send ok only once the machine stands still (homing)
     wait_idle: bool,
+    /// serial line: characters beyond the receive buffer are lost
+    lossy: bool,
     /// counters for WCO/Ov in the status report
     wco_count: u32,
     ov_count: u32,
@@ -252,6 +254,9 @@ pub struct Machine {
     job_time: f64,
     last_power: f64,
     rr: ClientId,
+    motors_on: bool,
+    /// seconds without motion while the motors are on
+    still: f64,
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -304,6 +309,8 @@ impl Machine {
             job_time: 0.0,
             last_power: 0.0,
             rr: 0,
+            motors_on: false,
+            still: 0.0,
         };
         m.cfg.sanitize();
         m.clients.insert(LOCAL, Client::default());
@@ -380,6 +387,30 @@ impl Machine {
         self.out.push(Out { to, text });
     }
 
+    /// Characters beyond the receive buffer of this connection are lost (serial line)
+    pub fn set_lossy(&mut self, id: ClientId, lossy: bool) {
+        self.clients.entry(id).or_default().lossy = lossy;
+    }
+
+    /// Switch the stepper motors off (idle timeout, $MD, $SLP). With
+    /// `motors_off_resets_position` the firmware forgets machine position and work offset.
+    pub(crate) fn motors_off(&mut self) {
+        if !self.motors_on {
+            return;
+        }
+        self.motors_on = false;
+        if self.cfg.motors_off_resets_position {
+            let head = self.head();
+            self.off = head;
+            self.pos = [0.0; 3];
+            self.plan_pos = self.pos;
+            self.g5x[self.modal.wcs] = [0.0; 3];
+            self.g92 = [0.0; 3];
+            self.homed = false;
+            self.warn("positionReset", None);
+        }
+    }
+
     /// Report an anomaly of a connection (transport layer: rejected client, wrong baud rate …)
     pub fn report(&mut self, code: &'static str, client: Option<ClientId>) {
         self.warn(code, client);
@@ -444,6 +475,7 @@ impl Machine {
             planner_used: self.queue.len(),
             planner_size: self.cfg.planner_blocks,
             homed: self.homed,
+            motors_on: self.motors_on,
             alarm: match self.state {
                 State::Alarm(c) => Some(c),
                 _ => None,
@@ -547,6 +579,8 @@ impl Machine {
         let head = self.head();
         self.state = State::Idle;
         self.homed = false;
+        self.motors_on = false;
+        self.still = 0.0;
         self.pos = [0.0; 3];
         self.off = head;
         self.plan_pos = self.pos;
@@ -1205,6 +1239,7 @@ impl Machine {
     pub fn tick(&mut self, dt: f64) {
         let mut left = dt.max(0.0);
         self.process_lines();
+        self.motor_timeout(left);
         while left > 1e-12 {
             let h = left.min(0.001);
             self.step(h);
@@ -1216,6 +1251,24 @@ impl Machine {
         self.after_motion();
         if self.events.len() > EVENT_CAP {
             self.events.drain(..EVENT_CAP / 2);
+        }
+    }
+
+    /// Motors come on with motion and go off after `motors_off_after_s` standing still
+    fn motor_timeout(&mut self, dt: f64) {
+        let moving = self.speed > 0.0 || self.queue.iter().any(|i| matches!(i, Item::Move(_)));
+        if moving {
+            self.motors_on = true;
+            self.still = 0.0;
+            return;
+        }
+        if !self.motors_on {
+            return;
+        }
+        self.still += dt;
+        let after = self.cfg.motors_off_after_s;
+        if after > 0.0 && self.still >= after && self.state == State::Idle {
+            self.motors_off();
         }
     }
 
@@ -1705,5 +1758,90 @@ mod tests {
         send(&mut m, "??");
         let o = texts(&mut m);
         assert!(o.iter().any(|l| l.contains("Ov:120,100,100")), "{o:?}");
+    }
+
+    fn machine_with(cfg: Config) -> Machine {
+        let mut m = Machine::new(cfg);
+        m.connect(C);
+        m
+    }
+
+    #[test]
+    fn firmware_variants_identify_themselves() {
+        for (fw, hello, ver) in [
+            (Firmware::GrblEsp32, "Grbl 1.3a", "[VER:1.3a."),
+            (Firmware::Grblhal, "GrblHAL 1.1f", "[VER:1.1f."),
+        ] {
+            let mut m = machine_with(Config {
+                firmware: fw,
+                ..Config::default()
+            });
+            assert!(m.welcome().starts_with(hello));
+            send(&mut m, "$I\n");
+            m.tick(0.001);
+            assert!(texts(&mut m)[0].starts_with(ver));
+        }
+        // GRBL 1.1 has no [ESP] commands and only 80-character lines
+        let mut m = machine_with(Config {
+            firmware: Firmware::Grbl,
+            ..Config::default()
+        });
+        send(&mut m, &format!("[ESP800]\nG1 X1 ({})\n", "a".repeat(80)));
+        m.tick(0.001);
+        assert_eq!(texts(&mut m), vec!["error:1", "error:11"]);
+    }
+
+    #[test]
+    fn motors_off_loses_work_origin_when_the_firmware_does() {
+        let cfg = Config {
+            firmware: Firmware::GrblEsp32,
+            motors_off_resets_position: true,
+            ..Config::default()
+        };
+        let mut m = machine_with(cfg.clone());
+        send(&mut m, "G0 X50 Y40\nG10 L20 P1 X0 Y0\n");
+        run_until_idle(&mut m, 5.0);
+        assert_eq!(m.snapshot().wco[0], 50.0);
+        assert!(m.snapshot().motors_on);
+        send(&mut m, "$MD\n");
+        m.tick(0.001);
+        let s = m.snapshot();
+        assert!(!s.motors_on);
+        assert_eq!(
+            (s.mpos[0], s.wco[0]),
+            (0.0, 0.0),
+            "position and offset are gone"
+        );
+        assert_eq!(s.head, [50.0, 40.0], "the head did not move");
+        assert!(m.take_events().iter().any(|e| matches!(
+            e,
+            Event::Warning {
+                code: "positionReset",
+                ..
+            }
+        )));
+        // by idle timeout
+        let mut m = machine_with(Config {
+            motors_off_after_s: 1.0,
+            ..cfg
+        });
+        send(&mut m, "G0 X10\nG10 L20 P1 X0\n");
+        run_until_idle(&mut m, 5.0);
+        m.tick(0.5);
+        assert_eq!(m.snapshot().wco[0], 10.0);
+        m.tick(0.6);
+        assert_eq!(m.snapshot().wco[0], 0.0);
+    }
+
+    #[test]
+    fn serial_overflow_loses_characters() {
+        let mut m = machine();
+        m.set_lossy(C, true);
+        let line = "G1 X1 F1000 (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)\n";
+        send(&mut m, &line.repeat(3));
+        // only the first line fits completely; the rest is cut off at 127 bytes
+        let got: Vec<String> = m.clients[&C].lines.iter().cloned().collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!(m.clients[&C].rx_used, 127);
     }
 }

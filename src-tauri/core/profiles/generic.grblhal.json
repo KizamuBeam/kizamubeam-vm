@@ -1,0 +1,13 @@
+{
+  "id": "generic.grblhal",
+  "vendor": "Generic",
+  "name": "grblHAL",
+  "verified": false,
+  "source": "grblHAL (github.com/grblHAL/core): 1024-byte receive buffer and 35 planner blocks on typical 32-bit boards, 256-character lines; USB CDC, so the baud rate does not matter and opening does not reset",
+  "config": {
+    "firmware": "grblhal",
+    "rxBuffer": 1023,
+    "plannerBlocks": 35,
+    "serialResetOnOpen": false
+  }
+}

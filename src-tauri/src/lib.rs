@@ -17,6 +17,11 @@ pub fn config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("org.kizamubeam.vm").join("config.json"))
 }
 
+/// Profiles imported from device presets, one JSON file each
+pub fn profiles_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("org.kizamubeam.vm").join("profiles"))
+}
+
 pub fn load_config() -> Config {
     let mut c = config_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -104,13 +109,28 @@ fn vm_set_config(vm: State<'_, Vm>, config: Config) -> Result<ServerInfo, String
 /// Machine profiles to choose from
 #[tauri::command]
 fn vm_profiles() -> Vec<Profile> {
-    profile::builtin()
+    profile::all(profiles_dir().as_deref())
+}
+
+/// Take over a KizamuBeam device preset (JSON text) as profiles, one per variant
+#[tauri::command]
+fn vm_import_preset(json: String) -> Result<Vec<Profile>, String> {
+    let list = profile::from_preset(&json)?;
+    let dir = profiles_dir().ok_or("Kein Ordner für Einstellungen")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for p in &list {
+        let text = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(profile::file_name(&p.id)), text).map_err(|e| e.to_string())?;
+    }
+    Ok(list)
 }
 
 /// Settings `config` would have with profile `id` (not applied yet: the settings dialog saves them)
 #[tauri::command]
 fn vm_profile_config(id: String, config: Config) -> Result<Config, String> {
-    profile::find(&id)
+    profile::all(profiles_dir().as_deref())
+        .into_iter()
+        .find(|p| p.id == id)
         .ok_or_else(|| format!("Unbekanntes Profil {id}"))?
         .apply(&config)
 }
@@ -172,6 +192,7 @@ pub fn run() {
             vm_set_config,
             vm_profiles,
             vm_profile_config,
+            vm_import_preset,
             vm_server_info,
             vm_restart_servers,
             vm_send,

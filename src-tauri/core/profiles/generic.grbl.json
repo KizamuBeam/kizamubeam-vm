@@ -1,12 +1,15 @@
 {
   "id": "generic.grbl",
   "vendor": "Generic",
-  "name": "GRBL 1.1",
+  "name": "GRBL 1.1 (Arduino)",
   "verified": false,
-  "source": "GRBL 1.1h defaults (github.com/gnea/grbl): 128-byte receive buffer, 16 planner blocks",
+  "source": "GRBL 1.1h (github.com/gnea/grbl): 128-byte serial receive buffer, 15 usable planner blocks with the laser build ([OPT:VL,15,128]), 80-character lines, USB 115200 baud with DTR reset on open",
   "config": {
     "firmware": "grbl",
     "rxBuffer": 127,
-    "plannerBlocks": 16
+    "plannerBlocks": 15,
+    "serialBaud": 115200,
+    "serialResetOnOpen": true,
+    "serialDropOverflow": true
   }
 }

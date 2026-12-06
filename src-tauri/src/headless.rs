@@ -37,7 +37,7 @@ pub fn run(args: &[String]) -> i32 {
         kizamubeam_vm_lib::load_config()
     };
     if args.iter().any(|a| a == "--profiles") {
-        for p in profile::builtin() {
+        for p in profile::all(kizamubeam_vm_lib::profiles_dir().as_deref()) {
             let checked = if p.verified {
                 ""
             } else {
@@ -48,7 +48,11 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     if let Some(i) = args.iter().position(|a| a == "--profile") {
-        let Some(p) = args.get(i + 1).and_then(|id| profile::find(id)) else {
+        let all = profile::all(kizamubeam_vm_lib::profiles_dir().as_deref());
+        let Some(p) = args
+            .get(i + 1)
+            .and_then(|id| all.into_iter().find(|p| &p.id == id))
+        else {
             eprintln!("--profile: unbekanntes Profil (Liste mit --profiles)");
             return 2;
         };

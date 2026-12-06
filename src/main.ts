@@ -106,7 +106,7 @@ function time(s: number) {
 async function start() {
   let cfg = await api.config();
   let info = await api.serverInfo();
-  const profiles = await api.profiles().catch(() => [] as Profile[]);
+  let profiles = await api.profiles().catch(() => [] as Profile[]);
 
   // ---------- header ----------
   const badge = h('span', { class: 'badge' }, '…');
@@ -633,6 +633,7 @@ async function start() {
       ...row(t('Air Assist'), [s.flood ? 'M8' : '', s.mist ? 'M7' : ''].filter(Boolean).join(' + ') || t('aus')),
       ...(s.outputs ? row(t('Ausgänge'), Array.from({ length: 64 }, (_, i) => i).filter((i) => (BigInt(s.outputs) >> BigInt(i)) & 1n).join(', ')) : []),
       ...row(t('Referenziert'), s.homed ? t('ja') : t('nein')),
+      ...row(t('Motoren'), s.motorsOn ? t('an') : t('aus')),
       ...row(t('Laufzeit'), time(s.jobTime), 'mono'),
     ];
     const key = items.map((e) => e.textContent + e.className).join('|');
@@ -671,7 +672,8 @@ async function start() {
       const el = h('div', { class: `l ${e.dir}${e.status ? ' st' : ''}` }, h('span', { class: 'who' }, who), e.text);
       log.append(el);
     } else if (e.type === 'warning') {
-      if (e.code === 'clientRejected') notice(t('Eine weitere Telnet-Verbindung wurde abgewiesen: Die Maschine nimmt höchstens {n} gleichzeitig an.', { n: cfg.telnetMaxClients }), 'warn');
+      if (e.code === 'positionReset') notice(t('Die Motoren wurden abgeschaltet; diese Firmware vergisst dabei Maschinenposition und Werkstück-Nullpunkt (G10/G92). Nach dem Einschalten der Motoren stimmt die Position nicht mehr.'), 'warn');
+      else if (e.code === 'clientRejected') notice(t('Eine weitere Telnet-Verbindung wurde abgewiesen: Die Maschine nimmt höchstens {n} gleichzeitig an.', { n: cfg.telnetMaxClients }), 'warn');
       else if (e.code === 'baudMismatch') notice(t('Verbindung #{c} nutzt eine andere Baudrate als die Steuerung ({n} Baud). Eine echte Maschine liefert dann nur Zeichensalat.', { c: e.client ?? '?', n: cfg.serialBaud }), 'warn');
       else if (e.code === 'rxOverflow') notice(t('Verbindung #{c} hat mehr gesendet, als in den Empfangspuffer ({n} Bytes) passt. Eine echte Steuerung würde Zeichen verlieren.', { c: e.client ?? '?', n: cfg.rxBuffer }), 'warn');
       else notice(t('Der Kopf ist bei X {x} / Y {y} gegen den Rahmen gefahren. Eine echte Maschine verliert dabei Schritte; die gemeldete Position stimmt danach nicht mehr.', { x: fmt(e.x, 1), y: fmt(e.y, 1) }), 'warn');
@@ -769,7 +771,11 @@ async function start() {
       el.addEventListener('change', () => ((c as unknown as Record<string, boolean>)[key] = el.checked));
       return h('label', { class: 'check' }, el, ' ', label);
     };
-    const firmware = h('select', {}, h('option', { value: 'fluidnc' }, 'FluidNC 3.7'), h('option', { value: 'grbl' }, 'GRBL 1.1h'));
+    const firmware = h('select', {},
+      h('option', { value: 'fluidnc' }, 'FluidNC 3.7'),
+      h('option', { value: 'grbl' }, 'GRBL 1.1h'),
+      h('option', { value: 'grblesp32' }, 'Grbl_Esp32 1.3a'),
+      h('option', { value: 'grblhal' }, 'grblHAL'));
     firmware.value = c.firmware;
     firmware.addEventListener('change', () => (c.firmware = firmware.value as Config['firmware']));
     // machine profile: fills in the controller values below; the dialog opens again with them
@@ -783,6 +789,23 @@ async function start() {
       dlg.close();
       void openSettings(next);
     });
+    // device preset from KizamuBeam (presets/devices/…json): becomes one profile per variant
+    const presetFile = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
+    presetFile.addEventListener('change', async () => {
+      const f = presetFile.files?.[0];
+      if (!f) return;
+      try {
+        const added = await api.importPreset(await f.text());
+        profiles = await api.profiles();
+        renderChips();
+        const next = await api.profileConfig(added[0].id, c);
+        dlg.close();
+        void openSettings(next);
+      } catch (err) {
+        note.textContent = t('Gerätevorlage nicht übernommen: {e}', { e: String(err) });
+      }
+    });
+    const presetBtn = h('button', { class: 'btn small', type: 'button', onclick: () => presetFile.click() }, t('Gerätevorlage laden …'));
     const prof = profiles.find((p) => p.id === c.profile);
     const profNote = prof
       ? h('p', { class: 'muted small' }, prof.source, ...(prof.verified ? [] : [h('br'), t('Nicht am echten Gerät geprüft: Die Werte stammen aus Dokumentation und Quelltext.')]))
@@ -841,6 +864,7 @@ async function start() {
       h('h3', {}, t('Steuerung')),
       h('div', { class: 'grid' },
         h('label', {}, t('Maschinenprofil')), profileSel,
+        h('span', {}), h('div', {}, presetBtn, presetFile),
         h('label', {}, t('Firmware')), firmware,
         h('label', {}, t('Fahrweg (mm)')), h('div', { class: 'pair' }, bedW, '×', bedH),
         ...num(t('Höchstgeschwindigkeit (mm/min)'), 'maxRate', 100, 60),
@@ -856,6 +880,8 @@ async function start() {
       check(t('Nach dem Einschalten erst referenzieren (must_home)'), 'mustHome'),
       check(t('Weiche Grenzen ($20)'), 'softLimits'),
       check(t('Harte Grenzen ($21)'), 'hardLimits'),
+      h('div', { class: 'grid' }, ...num(t('Motoren aus nach (s ohne Bewegung, 0 = nie)'), 'motorsOffAfterS', 1, 0)),
+      check(t('Motoren aus löscht Position und Werkstück-Nullpunkt (Snapmaker Ray)'), 'motorsOffResetsPosition'),
       h('label', { class: 'check' }, mpos, ' ', t('Status mit Maschinenkoordinaten (MPos)')),
       h('label', { class: 'check' }, bf, ' ', t('Pufferstand im Status (Bf)')),
       h('h3', {}, t('Netzwerk')),
@@ -869,6 +895,7 @@ async function start() {
         check(t('Virtueller serieller Port'), 'serialEnabled'), h('span', { class: 'mono small' }, '/tmp/kizamubeam-vm.serial'),
         h('label', {}, t('Baudrate')), baudSel),
       check(t('Öffnen des Ports startet die Steuerung neu (DTR-Reset wie bei Arduino/ESP32)'), 'serialResetOnOpen'),
+      check(t('Zeichen über den Empfangspuffer hinaus gehen verloren'), 'serialDropOverflow'),
       h('p', { class: 'muted small' }, t('Nur unter macOS und Linux. Unter macOS lässt sich auf einem virtuellen Port keine Baudrate einstellen; die Prüfung der Baudrate gibt es daher nur unter Linux.')),
       h('h3', {}, t('Ruida (DSP)')),
       h('div', { class: 'grid' },

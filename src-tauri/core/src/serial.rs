@@ -237,6 +237,8 @@ mod imp {
                     let (id, rx, closed) = register_client(&s, "serial", addr);
                     {
                         let mut mach = s.machine.lock().unwrap();
+                        let lossy = mach.cfg.serial_drop_overflow;
+                        mach.set_lossy(id, lossy);
                         if mach.cfg.serial_reset_on_open {
                             mach.power_cycle();
                         }

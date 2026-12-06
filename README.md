@@ -26,12 +26,13 @@ Designed as the companion emulator for [KizamuBeam](https://github.com/KizamuBea
 
 ## Features
 
-- **GRBL 1.1 & FluidNC 3.7** over Telnet (default port `2323`) and WebSocket (`8181`)
+- **GRBL 1.1, Grbl_Esp32, grblHAL & FluidNC 3.7** over Telnet (default port `2323`), WebSocket (`8181`) and a **virtual serial port** (`/tmp/kizamubeam-vm.serial` on macOS and Linux, with baud rate and reset on open)
+- **Machine profiles** that behave like real devices (e.g. Snapmaker Ray: Telnet port 23 with one client, 460800 baud, position lost when the motors switch off); KizamuBeam device presets can be loaded as profiles
 - **Ruida DSP (RDC6442S)** over UDP (data port `50200`, keypad port `50207`, including controller file storage)
 - **Real-time motion planner** with acceleration, cornering speed (`Junction Deviation`), receive buffer, status reports (`MPos`/`WPos`, `WCO`, `Ov`, `Bf`, `A`), homing, jogging, soft/hard limits, and laser mode (`$32`, `M3`/`M4`)
 - **2D and 3D workspace** with 21 material looks, real-time burn marks, cut-through simulation, and interactive part removal and inspection
 - **Virtual camera** (MJPEG stream and single snapshot over HTTP, mounted on the laser head or fixed above the bed, with configurable barrel distortion)
-- **Headless mode** without a window: `kizamubeam-vm --headless` (`--help` lists all options)
+- **Headless mode** without a window: `kizamubeam-vm --headless` (`--help` lists all options, `--profile ID` picks a machine profile)
 
 ## Development & Tests
 

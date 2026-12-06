@@ -2,7 +2,7 @@
 // machine; the window then only shows a notice.
 
 /** same names as `fw` in KizamuBeam's device presets */
-export type Firmware = 'grbl' | 'fluidnc';
+export type Firmware = 'grbl' | 'grblesp32' | 'grblhal' | 'fluidnc';
 
 export interface Config {
   /** machine profile the values came from (only a label) */
@@ -35,6 +35,12 @@ export interface Config {
   serialBaud: number;
   /** opening the port restarts the controller (DTR auto-reset) */
   serialResetOnOpen: boolean;
+  /** on a serial line characters beyond the receive buffer are lost */
+  serialDropOverflow: boolean;
+  /** motors switch off after this many seconds standing still (0 = never) */
+  motorsOffAfterS: number;
+  /** switching the motors off resets machine position and work offset (Snapmaker Ray) */
+  motorsOffResetsPosition: boolean;
   lan: boolean;
   /** optical laser power at 100 % in W (for burning the virtual material) */
   laserWatts: number;
@@ -75,6 +81,7 @@ export interface Snapshot {
   plannerUsed: number;
   plannerSize: number;
   homed: boolean;
+  motorsOn: boolean;
   alarm: number | null;
   jobTime: number;
   running: boolean;
@@ -82,7 +89,7 @@ export interface Snapshot {
 
 export type VmEvent =
   | { type: 'console'; client: number; dir: 'in' | 'out' | 'rt'; text: string; status: boolean }
-  | { type: 'warning'; code: 'rxOverflow' | 'frameHit' | 'clientRejected' | 'baudMismatch'; client: number | null; x: number; y: number }
+  | { type: 'warning'; code: 'rxOverflow' | 'frameHit' | 'clientRejected' | 'baudMismatch' | 'positionReset'; client: number | null; x: number; y: number }
   | { type: 'alarm'; code: number }
   | { type: 'configChanged' };
 
@@ -137,6 +144,8 @@ export const api = {
   profiles: () => invoke<Profile[]>('vm_profiles'),
   /** settings `config` would have with profile `id` (nothing is applied) */
   profileConfig: (id: string, config: Config) => invoke<Config>('vm_profile_config', { id, config }),
+  /** KizamuBeam device preset (JSON text) → imported profiles, one per variant */
+  importPreset: (json: string) => invoke<Profile[]>('vm_import_preset', { json }),
   setConfig: (config: Config) => invoke<ServerInfo>('vm_set_config', { config }),
   serverInfo: () => invoke<ServerInfo>('vm_server_info'),
   restartServers: () => invoke<ServerInfo>('vm_restart_servers'),

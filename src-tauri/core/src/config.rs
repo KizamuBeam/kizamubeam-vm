@@ -7,8 +7,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Firmware {
-    /// GRBL 1.1h
+    /// GRBL 1.1h (Arduino boards)
     Grbl,
+    /// Grbl_Esp32 1.3a, the predecessor of FluidNC (Snapmaker Ray and other ESP32 boards)
+    #[serde(rename = "grblesp32")]
+    GrblEsp32,
+    /// grblHAL (32-bit boards: larger buffers)
+    Grblhal,
     /// FluidNC 3.x (GRBL compatible, plus $/path, $CD, [ESP800])
     Fluidnc,
 }
@@ -23,7 +28,9 @@ pub enum Family {
 impl Firmware {
     pub fn family(self) -> Family {
         match self {
-            Firmware::Grbl | Firmware::Fluidnc => Family::Grbl,
+            Firmware::Grbl | Firmware::GrblEsp32 | Firmware::Grblhal | Firmware::Fluidnc => {
+                Family::Grbl
+            }
         }
     }
 }
@@ -102,6 +109,14 @@ pub struct Config {
     pub serial_baud: u32,
     /// Opening the serial port restarts the controller (DTR auto-reset of Arduino/ESP32 boards)
     pub serial_reset_on_open: bool,
+    /// On a serial connection, characters beyond the receive buffer are lost, as in a real
+    /// controller's serial interrupt (Telnet/WebSocket only warn: TCP holds data back)
+    pub serial_drop_overflow: bool,
+    /// The motors switch off after this many seconds without motion (0 = they stay on)
+    pub motors_off_after_s: f64,
+    /// Switching the motors off resets machine position and work offset (Snapmaker Ray firmware:
+    /// "reset sys pos and WCO because disabling motor"), so a work origin set with G10 is lost
+    pub motors_off_resets_position: bool,
     /// Reachable from other computers on the network too (otherwise only 127.0.0.1)
     pub lan: bool,
     /// Optical laser power at 100 % in W; only used to burn the virtual material
@@ -155,6 +170,9 @@ impl Default for Config {
             serial_enabled: cfg!(unix),
             serial_baud: 115_200,
             serial_reset_on_open: true,
+            serial_drop_overflow: true,
+            motors_off_after_s: 0.0,
+            motors_off_resets_position: false,
             lan: false,
             laser_watts: 10.0,
             camera_enabled: true,
@@ -186,6 +204,7 @@ impl Config {
         self.junction_dev = clamp(self.junction_dev, 0.001, 1.0, d.junction_dev);
         self.arc_tolerance = clamp(self.arc_tolerance, 0.0005, 1.0, d.arc_tolerance);
         self.s_max = clamp(self.s_max, 1.0, 100_000.0, d.s_max);
+        self.motors_off_after_s = clamp(self.motors_off_after_s, 0.0, 86_400.0, 0.0);
         self.homing_rate = clamp(self.homing_rate, 60.0, 600_000.0, d.homing_rate);
         self.rx_buffer = self.rx_buffer.clamp(64, 65_536);
         self.planner_blocks = self.planner_blocks.clamp(4, 256);
