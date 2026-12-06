@@ -2,7 +2,7 @@
 // The window fetches data from the controller about 30 times per second (api.poll).
 
 import './style.css';
-import { api, hasNative, type ClientInfo, type Config, type ServerInfo, type Snapshot, type VmEvent } from './api';
+import { api, hasNative, type ClientInfo, type Config, type Profile, type ServerInfo, type Snapshot, type VmEvent } from './api';
 import { BurnMap, burnSegments, toBed, type Piece } from './burn';
 import type { Analysis } from './parts';
 import { LANGUAGES, langPref, setLangPref, t, type LangPref } from './i18n';
@@ -106,6 +106,7 @@ function time(s: number) {
 async function start() {
   let cfg = await api.config();
   let info = await api.serverInfo();
+  const profiles = await api.profiles().catch(() => [] as Profile[]);
 
   // ---------- header ----------
   const badge = h('span', { class: 'badge' }, '…');
@@ -583,6 +584,8 @@ async function start() {
       if ('Err' in r) return h('span', { class: 'chip err', title: r.Err }, `${label}: ${r.Err}`);
       return h('span', { class: 'chip ok', title: r.Ok }, `${label}: ${prefix}${r.Ok}`);
     };
+    const prof = profiles.find((p) => p.id === cfg.profile);
+    chips.append(h('span', { class: 'chip', title: prof?.source ?? '' }, `${t('Profil')}: ${prof ? (prof.name.startsWith(prof.vendor) ? prof.name : `${prof.vendor} ${prof.name}`) : cfg.profile}`));
     chips.append(chip(t('Telnet'), info.telnet), chip(t('WebSocket'), info.ws, 'ws://'), chip(t('Ruida'), info.ruida, 'udp://'), chip(t('Kamera'), info.camera, 'http://'));
     renderCamera(-1);
   };
@@ -751,8 +754,8 @@ async function start() {
   requestAnimationFrame(frame);
 
   // ---------- settings ----------
-  async function openSettings() {
-    const c: Config = { ...cfg };
+  async function openSettings(start?: Config) {
+    const c: Config = { ...(start ?? cfg) };
     const lan = await api.lanAddresses().catch(() => [] as string[]);
     const num = (label: string, key: keyof Config, step = 1, min = 0) => {
       const el = h('input', { type: 'number', step, min, value: String(c[key]) });
@@ -764,9 +767,24 @@ async function start() {
       el.addEventListener('change', () => ((c as unknown as Record<string, boolean>)[key] = el.checked));
       return h('label', { class: 'check' }, el, ' ', label);
     };
-    const flavor = h('select', {}, h('option', { value: 'fluidnc' }, 'FluidNC 3.7'), h('option', { value: 'grbl' }, 'GRBL 1.1h'));
-    flavor.value = c.flavor;
-    flavor.addEventListener('change', () => (c.flavor = flavor.value as Config['flavor']));
+    const firmware = h('select', {}, h('option', { value: 'fluidnc' }, 'FluidNC 3.7'), h('option', { value: 'grbl' }, 'GRBL 1.1h'));
+    firmware.value = c.firmware;
+    firmware.addEventListener('change', () => (c.firmware = firmware.value as Config['firmware']));
+    // machine profile: fills in the controller values below; the dialog opens again with them
+    const vendors = [...new Set(profiles.map((p) => p.vendor))];
+    const profileSel = h('select', {},
+      ...vendors.map((v) => h('optgroup', { label: v }, ...profiles.filter((p) => p.vendor === v).map((p) => h('option', { value: p.id }, p.name)))));
+    if (!profiles.some((p) => p.id === c.profile)) profileSel.prepend(h('option', { value: c.profile }, c.profile));
+    profileSel.value = c.profile;
+    profileSel.addEventListener('change', async () => {
+      const next = await api.profileConfig(profileSel.value, c);
+      dlg.close();
+      void openSettings(next);
+    });
+    const prof = profiles.find((p) => p.id === c.profile);
+    const profNote = prof
+      ? h('p', { class: 'muted small' }, prof.source, ...(prof.verified ? [] : [h('br'), t('Nicht am echten Gerät geprüft: Die Werte stammen aus Dokumentation und Quelltext.')]))
+      : null;
     const bedW = h('input', { type: 'number', min: 10, step: 1, value: String(c.bedW) });
     const bedH = h('input', { type: 'number', min: 10, step: 1, value: String(c.bedH) });
     bedW.addEventListener('change', () => (c.bedW = Number(bedW.value)));
@@ -817,7 +835,8 @@ async function start() {
         h('label', {}, t('Seitenleiste')), sideSel),
       h('h3', {}, t('Steuerung')),
       h('div', { class: 'grid' },
-        h('label', {}, t('Firmware')), flavor,
+        h('label', {}, t('Maschinenprofil')), profileSel,
+        h('label', {}, t('Firmware')), firmware,
         h('label', {}, t('Fahrweg (mm)')), h('div', { class: 'pair' }, bedW, '×', bedH),
         ...num(t('Höchstgeschwindigkeit (mm/min)'), 'maxRate', 100, 60),
         ...num(t('Beschleunigung (mm/s²)'), 'accel', 50, 10),
@@ -826,6 +845,7 @@ async function start() {
         ...num(t('Laserleistung (W, optisch)'), 'laserWatts', 0.5, 0.1),
         ...num(t('Empfangspuffer (Bytes)'), 'rxBuffer', 1, 64),
         ...num(t('Plätze im Planer'), 'plannerBlocks', 1, 4)),
+      profNote,
       check(t('Laser-Modus ($32): Laser nur bei G1/G2/G3 an, M4 passt die Leistung an'), 'laserMode'),
       check(t('Endschalter vorhanden (Referenzfahrt $H)'), 'homing'),
       check(t('Nach dem Einschalten erst referenzieren (must_home)'), 'mustHome'),

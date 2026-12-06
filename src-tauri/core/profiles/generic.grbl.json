@@ -1,0 +1,12 @@
+{
+  "id": "generic.grbl",
+  "vendor": "Generic",
+  "name": "GRBL 1.1",
+  "verified": false,
+  "source": "GRBL 1.1h defaults (github.com/gnea/grbl): 128-byte receive buffer, 16 planner blocks",
+  "config": {
+    "firmware": "grbl",
+    "rxBuffer": 127,
+    "plannerBlocks": 16
+  }
+}

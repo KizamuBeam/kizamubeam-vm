@@ -2,7 +2,9 @@
 //! `kizamubeam-vm-core`; this file stores the settings and hands state, console traffic and
 //! travelled segments to the UI.
 
-use kizamubeam_vm_core::{net::ClientInfo, net::ServerInfo, Config, Event, Runner, Snapshot};
+use kizamubeam_vm_core::{
+    net::ClientInfo, net::ServerInfo, profile, Config, Event, Profile, Runner, Snapshot,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -54,7 +56,15 @@ fn vm_poll(vm: State<'_, Vm>) -> Poll {
     }
     let mut segments = Vec::new();
     for s in r.take_segments() {
-        segments.extend_from_slice(&[s.x0, s.y0, s.x1, s.y1, s.power, s.dur, if s.rapid { 1.0 } else { 0.0 }]);
+        segments.extend_from_slice(&[
+            s.x0,
+            s.y0,
+            s.x1,
+            s.y1,
+            s.power,
+            s.dur,
+            if s.rapid { 1.0 } else { 0.0 },
+        ]);
     }
     let cam = r.camera();
     Poll {
@@ -91,6 +101,20 @@ fn vm_set_config(vm: State<'_, Vm>, config: Config) -> Result<ServerInfo, String
     Ok(r.info())
 }
 
+/// Machine profiles to choose from
+#[tauri::command]
+fn vm_profiles() -> Vec<Profile> {
+    profile::builtin()
+}
+
+/// Settings `config` would have with profile `id` (not applied yet: the settings dialog saves them)
+#[tauri::command]
+fn vm_profile_config(id: String, config: Config) -> Result<Config, String> {
+    profile::find(&id)
+        .ok_or_else(|| format!("Unbekanntes Profil {id}"))?
+        .apply(&config)
+}
+
 #[tauri::command]
 fn vm_server_info(vm: State<'_, Vm>) -> ServerInfo {
     vm.0.lock().unwrap().info()
@@ -106,7 +130,9 @@ fn vm_restart_servers(vm: State<'_, Vm>) -> ServerInfo {
 /// Line from the window's console
 #[tauri::command]
 fn vm_send(vm: State<'_, Vm>, line: String) {
-    vm.0.lock().unwrap().send_local(format!("{}\n", line.trim_end()).as_bytes());
+    vm.0.lock()
+        .unwrap()
+        .send_local(format!("{}\n", line.trim_end()).as_bytes());
 }
 
 #[tauri::command]
@@ -144,6 +170,8 @@ pub fn run() {
             vm_camera_frame,
             vm_config,
             vm_set_config,
+            vm_profiles,
+            vm_profile_config,
             vm_server_info,
             vm_restart_servers,
             vm_send,

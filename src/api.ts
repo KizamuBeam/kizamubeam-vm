@@ -1,10 +1,13 @@
 // Bridge to the controller in Rust (src-tauri/src/lib.rs). Outside the desktop app there is no
 // machine; the window then only shows a notice.
 
-export type Flavor = 'grbl' | 'fluidnc';
+/** same names as `fw` in KizamuBeam's device presets */
+export type Firmware = 'grbl' | 'fluidnc';
 
 export interface Config {
-  flavor: Flavor;
+  /** machine profile the values came from (only a label) */
+  profile: string;
+  firmware: Firmware;
   bedW: number;
   bedH: number;
   maxRate: number;
@@ -93,6 +96,18 @@ export interface Poll {
   cameraViewers: number;
 }
 
+/** named settings that make the VM behave like a certain device (src-tauri/core/profiles/) */
+export interface Profile {
+  /** same as the id of KizamuBeam's device preset */
+  id: string;
+  vendor: string;
+  name: string;
+  /** compared with a real device (otherwise taken from documentation and source code) */
+  verified: boolean;
+  source: string;
+  config: Partial<Config>;
+}
+
 type Res = { Ok: string } | { Err: string } | null;
 export interface ServerInfo {
   telnet: Res;
@@ -111,6 +126,9 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown> | Uint8Arra
 export const api = {
   poll: () => invoke<Poll>('vm_poll'),
   config: () => invoke<Config>('vm_config'),
+  profiles: () => invoke<Profile[]>('vm_profiles'),
+  /** settings `config` would have with profile `id` (nothing is applied) */
+  profileConfig: (id: string, config: Config) => invoke<Config>('vm_profile_config', { id, config }),
   setConfig: (config: Config) => invoke<ServerInfo>('vm_set_config', { config }),
   serverInfo: () => invoke<ServerInfo>('vm_server_info'),
   restartServers: () => invoke<ServerInfo>('vm_restart_servers'),

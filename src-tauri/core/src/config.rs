@@ -3,13 +3,29 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Firmware the virtual machine answers like. Same names as `fw` in KizamuBeam's device presets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Flavor {
+pub enum Firmware {
     /// GRBL 1.1h
     Grbl,
     /// FluidNC 3.x (GRBL compatible, plus $/path, $CD, [ESP800])
     Fluidnc,
+}
+
+/// Firmware family: firmwares of one family share a front end in `machine/` and differ only in
+/// details (welcome, line length, extra commands)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Grbl,
+}
+
+impl Firmware {
+    pub fn family(self) -> Family {
+        match self {
+            Firmware::Grbl | Firmware::Fluidnc => Family::Grbl,
+        }
+    }
 }
 
 /// Where the virtual camera sits
@@ -36,7 +52,12 @@ pub enum RuidaOrigin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
-    pub flavor: Flavor,
+    /// Machine profile the settings came from (see `profile`); only a label, all values below can
+    /// still be changed
+    pub profile: String,
+    /// Called `flavor` up to VM 0.5
+    #[serde(alias = "flavor")]
+    pub firmware: Firmware,
     /// Travel in mm (GRBL $130/$131, FluidNC axes/x/max_travel_mm)
     pub bed_w: f64,
     pub bed_h: f64,
@@ -99,7 +120,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            flavor: Flavor::Fluidnc,
+            profile: crate::profile::DEFAULT_PROFILE.into(),
+            firmware: Firmware::Fluidnc,
             bed_w: 400.0,
             bed_h: 400.0,
             max_rate: 6000.0,

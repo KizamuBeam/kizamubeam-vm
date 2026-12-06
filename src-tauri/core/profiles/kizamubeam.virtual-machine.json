@@ -1,0 +1,8 @@
+{
+  "id": "kizamubeam.virtual-machine",
+  "vendor": "KizamuBeam",
+  "name": "KizamuBeam Virtual Machine",
+  "verified": true,
+  "source": "Default of the virtual machine: FluidNC 3.7 over Telnet 2323 and WebSocket 8181, matches KizamuBeam's device preset kizamubeam.virtual-machine",
+  "config": {}
+}

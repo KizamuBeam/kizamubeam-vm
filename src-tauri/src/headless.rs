@@ -1,7 +1,7 @@
 //! Without a window: `kizamubeam-vm --headless [options]` starts only the servers and prints the traffic
 //! to standard output. For automated tests (CI) and computers without a screen.
 
-use kizamubeam_vm_core::{Config, Event, Flavor, RuidaOrigin, Runner};
+use kizamubeam_vm_core::{profile, Config, Event, Firmware, RuidaOrigin, Runner};
 use std::time::Duration;
 
 const HELP: &str = "KizamuBeam Virtual Machine
@@ -16,6 +16,8 @@ Optionen für --headless (sonst gelten die gespeicherten Einstellungen):
   --ruida-port N    Ruida-Datenport UDP (Standard 50200, 0 = aus); Tastenport = N + 7
   --ruida-origin O  Ruida-Nullpunkt: top-right (Standard), top-left, bottom-left, bottom-right
   --lan             auch aus dem Netzwerk erreichbar (sonst nur 127.0.0.1)
+  --profile ID      Maschinenprofil, z. B. generic.grbl (vor allen anderen Optionen angewendet)
+  --profiles        verfügbare Maschinenprofile auflisten
   --grbl            als GRBL 1.1 statt FluidNC melden
   --bed BxH         Fahrweg in mm, z. B. 400x400
   --quiet           Statusabfragen (?) nicht ausgeben
@@ -32,6 +34,30 @@ pub fn run(args: &[String]) -> i32 {
     } else {
         kizamubeam_vm_lib::load_config()
     };
+    if args.iter().any(|a| a == "--profiles") {
+        for p in profile::builtin() {
+            let checked = if p.verified {
+                ""
+            } else {
+                " (nicht am Gerät geprüft)"
+            };
+            println!("{:32} {} {}{checked}", p.id, p.vendor, p.name);
+        }
+        return 0;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--profile") {
+        let Some(p) = args.get(i + 1).and_then(|id| profile::find(id)) else {
+            eprintln!("--profile: unbekanntes Profil (Liste mit --profiles)");
+            return 2;
+        };
+        cfg = match p.apply(&cfg) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("--profile: {e}");
+                return 2;
+            }
+        };
+    }
     let mut quiet = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -45,8 +71,11 @@ pub fn run(args: &[String]) -> i32 {
         match a.as_str() {
             "--headless" | "--defaults" => {}
             "--quiet" => quiet = true,
+            "--profile" => {
+                it.next();
+            }
             "--lan" => cfg.lan = true,
-            "--grbl" => cfg.flavor = Flavor::Grbl,
+            "--grbl" => cfg.firmware = Firmware::Grbl,
             "--telnet-port" => match num("--telnet-port") {
                 Some(0) => cfg.telnet_enabled = false,
                 Some(p) => (cfg.telnet_enabled, cfg.telnet_port) = (true, p),
