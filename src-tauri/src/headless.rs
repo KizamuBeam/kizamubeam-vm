@@ -1,7 +1,7 @@
 //! Without a window: `kizamubeam-vm --headless [options]` starts only the servers and prints the traffic
 //! to standard output. For automated tests (CI) and computers without a screen.
 
-use kizamubeam_vm_core::{Config, Event, Flavor, RuidaOrigin, Runner};
+use kizamubeam_vm_core::{profile, Config, Event, Firmware, RuidaOrigin, Runner};
 use std::time::Duration;
 
 const HELP: &str = "KizamuBeam Virtual Machine
@@ -15,7 +15,11 @@ Optionen für --headless (sonst gelten die gespeicherten Einstellungen):
   --camera-port N   Kamera-Port (Standard 8282, 0 = aus; ohne Fenster gibt es kein Bild)
   --ruida-port N    Ruida-Datenport UDP (Standard 50200, 0 = aus); Tastenport = N + 7
   --ruida-origin O  Ruida-Nullpunkt: top-right (Standard), top-left, bottom-left, bottom-right
+  --serial-baud N   Baudrate des virtuellen seriellen Ports (/tmp/kizamubeam-vm.serial)
+  --no-serial       kein virtueller serieller Port
   --lan             auch aus dem Netzwerk erreichbar (sonst nur 127.0.0.1)
+  --profile ID      Maschinenprofil, z. B. generic.grbl (vor allen anderen Optionen angewendet)
+  --profiles        verfügbare Maschinenprofile auflisten
   --grbl            als GRBL 1.1 statt FluidNC melden
   --bed BxH         Fahrweg in mm, z. B. 400x400
   --quiet           Statusabfragen (?) nicht ausgeben
@@ -32,6 +36,34 @@ pub fn run(args: &[String]) -> i32 {
     } else {
         kizamubeam_vm_lib::load_config()
     };
+    if args.iter().any(|a| a == "--profiles") {
+        for p in profile::all(kizamubeam_vm_lib::profiles_dir().as_deref()) {
+            let checked = if p.verified {
+                ""
+            } else {
+                " (nicht am Gerät geprüft)"
+            };
+            println!("{:32} {} {}{checked}", p.id, p.vendor, p.name);
+        }
+        return 0;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--profile") {
+        let all = profile::all(kizamubeam_vm_lib::profiles_dir().as_deref());
+        let Some(p) = args
+            .get(i + 1)
+            .and_then(|id| all.into_iter().find(|p| &p.id == id))
+        else {
+            eprintln!("--profile: unbekanntes Profil (Liste mit --profiles)");
+            return 2;
+        };
+        cfg = match p.apply(&cfg) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("--profile: {e}");
+                return 2;
+            }
+        };
+    }
     let mut quiet = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -45,8 +77,19 @@ pub fn run(args: &[String]) -> i32 {
         match a.as_str() {
             "--headless" | "--defaults" => {}
             "--quiet" => quiet = true,
+            "--profile" => {
+                it.next();
+            }
             "--lan" => cfg.lan = true,
-            "--grbl" => cfg.flavor = Flavor::Grbl,
+            "--no-serial" => cfg.serial_enabled = false,
+            "--serial-baud" => match it.next().and_then(|v| v.parse().ok()) {
+                Some(b) => (cfg.serial_enabled, cfg.serial_baud) = (true, b),
+                None => {
+                    eprintln!("--serial-baud: Zahl erwartet");
+                    return 2;
+                }
+            },
+            "--grbl" => cfg.firmware = Firmware::Grbl,
             "--telnet-port" => match num("--telnet-port") {
                 Some(0) => cfg.telnet_enabled = false,
                 Some(p) => (cfg.telnet_enabled, cfg.telnet_port) = (true, p),
@@ -111,6 +154,7 @@ pub fn run(args: &[String]) -> i32 {
         ("Telnet", info.telnet),
         ("WebSocket", info.ws),
         ("Ruida (UDP)", info.ruida),
+        ("Seriell", info.serial),
         ("Kamera", info.camera),
     ] {
         match r {

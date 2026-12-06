@@ -26,12 +26,13 @@ Entwickelt als Ergänzung zu [KizamuBeam](https://github.com/KizamuBeam/kizamube
 
 ## Funktionen
 
-- **GRBL 1.1 & FluidNC 3.7** über Telnet (Standardport `2323`) und WebSocket (`8181`)
+- **GRBL 1.1, Grbl_Esp32, grblHAL & FluidNC 3.7** über Telnet (Standardport `2323`), WebSocket (`8181`) und einen **virtuellen seriellen Port** (`/tmp/kizamubeam-vm.serial` unter macOS und Linux, mit Baudrate und Neustart beim Öffnen)
+- **Maschinenprofile**, die sich wie echte Geräte verhalten (z. B. Snapmaker Ray: Telnet-Port 23 mit nur einem Client, 460800 Baud, Position weg beim Abschalten der Motoren); KizamuBeam-Gerätevorlagen lassen sich als Profil laden
 - **Ruida DSP (RDC6442S)** über UDP (Datenport `50200`, Tastenport `50207`, inkl. Dateispeicher auf dem Controller)
 - **Echtzeit-Bahnplaner** mit Beschleunigung, Kurvengeschwindigkeit (`Junction Deviation`), Empfangspuffer, Statusberichten (`MPos`/`WPos`, `WCO`, `Ov`, `Bf`, `A`), Homing, Joggen, Soft-/Hard-Limits und Laser-Modus (`$32`, `M3`/`M4`)
 - **2D- und 3D-Arbeitsfläche** mit 21 Materialvorlagen, Echtzeit-Brennspuren, Schnittdurchbruch und Entnahme ausgeschnittener Teile
 - **Virtuelle Kamera** (MJPEG-Stream und Einzelbild über HTTP, am Laserkopf oder fest über dem Bett, mit einstellbarer Linsenverzeichnung)
-- **Headless-Modus** ohne Fenster: `kizamubeam-vm --headless` (`--help` zeigt alle Optionen)
+- **Headless-Modus** ohne Fenster: `kizamubeam-vm --headless` (`--help` zeigt alle Optionen, `--profile ID` wählt ein Maschinenprofil)
 
 ## Entwicklung & Tests
 

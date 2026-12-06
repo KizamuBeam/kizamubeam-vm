@@ -1,0 +1,21 @@
+{
+  "id": "snapmaker.ray",
+  "vendor": "Snapmaker",
+  "name": "Snapmaker Ray",
+  "verified": false,
+  "source": "Grbl_Esp32 with Snapmaker changes (source analysis of RayController V1.7.4 in github.com/tyeth/Luban issues 314/315): 600 × 400 mm, USB 460800 baud, Telnet port 23 with one client, no WebSocket; switching the motors off resets machine position and work offset. When the motors switch off on their own is not documented (here: after 60 s without motion)",
+  "config": {
+    "firmware": "grblesp32",
+    "bedW": 600,
+    "bedH": 400,
+    "rxBuffer": 255,
+    "plannerBlocks": 16,
+    "homing": true,
+    "telnetPort": 23,
+    "telnetMaxClients": 1,
+    "wsEnabled": false,
+    "serialBaud": 460800,
+    "motorsOffAfterS": 60,
+    "motorsOffResetsPosition": true
+  }
+}

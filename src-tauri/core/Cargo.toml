@@ -1,6 +1,6 @@
 [package]
 name = "kizamubeam-vm-core"
-version = "0.5.1"
+version = "0.6.0"
 description = "Kern der KizamuBeam Virtual Machine ohne Oberfläche: GRBL/FluidNC-Steuerung, Bewegungsplaner, Netzwerk-Server"
 authors = ["Hanjo Winter"]
 license = "GPL-3.0-or-later"
@@ -11,3 +11,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # WebSocket-Server wie FluidNC (Port 81), ohne TLS
 tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
+
+# virtueller serieller Port (Pseudo-Terminal)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

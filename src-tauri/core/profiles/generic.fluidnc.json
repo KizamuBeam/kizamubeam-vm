@@ -1,0 +1,10 @@
+{
+  "id": "generic.fluidnc",
+  "vendor": "Generic",
+  "name": "FluidNC",
+  "verified": false,
+  "source": "FluidNC 3.x defaults (github.com/bdring/FluidNC); network ports of the virtual machine instead of 23/81",
+  "config": {
+    "firmware": "fluidnc"
+  }
+}

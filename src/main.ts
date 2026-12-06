@@ -2,7 +2,7 @@
 // The window fetches data from the controller about 30 times per second (api.poll).
 
 import './style.css';
-import { api, hasNative, type ClientInfo, type Config, type ServerInfo, type Snapshot, type VmEvent } from './api';
+import { api, hasNative, type ClientInfo, type Config, type Profile, type ServerInfo, type Snapshot, type VmEvent } from './api';
 import { BurnMap, burnSegments, toBed, type Piece } from './burn';
 import type { Analysis } from './parts';
 import { LANGUAGES, langPref, setLangPref, t, type LangPref } from './i18n';
@@ -106,6 +106,7 @@ function time(s: number) {
 async function start() {
   let cfg = await api.config();
   let info = await api.serverInfo();
+  let profiles = await api.profiles().catch(() => [] as Profile[]);
 
   // ---------- header ----------
   const badge = h('span', { class: 'badge' }, '…');
@@ -583,7 +584,9 @@ async function start() {
       if ('Err' in r) return h('span', { class: 'chip err', title: r.Err }, `${label}: ${r.Err}`);
       return h('span', { class: 'chip ok', title: r.Ok }, `${label}: ${prefix}${r.Ok}`);
     };
-    chips.append(chip(t('Telnet'), info.telnet), chip(t('WebSocket'), info.ws, 'ws://'), chip(t('Ruida'), info.ruida, 'udp://'), chip(t('Kamera'), info.camera, 'http://'));
+    const prof = profiles.find((p) => p.id === cfg.profile);
+    chips.append(h('span', { class: 'chip', title: prof?.source ?? '' }, `${t('Profil')}: ${prof ? (prof.name.startsWith(prof.vendor) ? prof.name : `${prof.vendor} ${prof.name}`) : cfg.profile}`));
+    chips.append(chip(t('Telnet'), info.telnet), chip(t('WebSocket'), info.ws, 'ws://'), chip(t('Ruida'), info.ruida, 'udp://'), chip(t('Seriell'), info.serial), chip(t('Kamera'), info.camera, 'http://'));
     renderCamera(-1);
   };
 
@@ -630,6 +633,7 @@ async function start() {
       ...row(t('Air Assist'), [s.flood ? 'M8' : '', s.mist ? 'M7' : ''].filter(Boolean).join(' + ') || t('aus')),
       ...(s.outputs ? row(t('Ausgänge'), Array.from({ length: 64 }, (_, i) => i).filter((i) => (BigInt(s.outputs) >> BigInt(i)) & 1n).join(', ')) : []),
       ...row(t('Referenziert'), s.homed ? t('ja') : t('nein')),
+      ...row(t('Motoren'), s.motorsOn ? t('an') : t('aus')),
       ...row(t('Laufzeit'), time(s.jobTime), 'mono'),
     ];
     const key = items.map((e) => e.textContent + e.className).join('|');
@@ -646,7 +650,7 @@ async function start() {
     if (key === lastClients) return;
     lastClients = key;
     clientsBox.replaceChildren(
-      ...(list.length ? list.map((c) => h('div', { class: 'client' }, h('span', { class: 'tag' }, `#${c.id}`), ` ${c.kind === 'ws' ? 'WebSocket' : c.kind === 'ruida' ? 'Ruida (UDP)' : 'Telnet'} · ${c.addr}`)) : [h('p', { class: 'muted' }, t('Noch keine Verbindung.'))]),
+      ...(list.length ? list.map((c) => h('div', { class: 'client' }, h('span', { class: 'tag' }, `#${c.id}`), ` ${c.kind === 'ws' ? 'WebSocket' : c.kind === 'ruida' ? 'Ruida (UDP)' : c.kind === 'serial' ? t('Seriell') : 'Telnet'} · ${c.addr}`)) : [h('p', { class: 'muted' }, t('Noch keine Verbindung.'))]),
     );
   };
 
@@ -668,7 +672,10 @@ async function start() {
       const el = h('div', { class: `l ${e.dir}${e.status ? ' st' : ''}` }, h('span', { class: 'who' }, who), e.text);
       log.append(el);
     } else if (e.type === 'warning') {
-      if (e.code === 'rxOverflow') notice(t('Verbindung #{c} hat mehr gesendet, als in den Empfangspuffer ({n} Bytes) passt. Eine echte Steuerung würde Zeichen verlieren.', { c: e.client ?? '?', n: cfg.rxBuffer }), 'warn');
+      if (e.code === 'positionReset') notice(t('Die Motoren wurden abgeschaltet; diese Firmware vergisst dabei Maschinenposition und Werkstück-Nullpunkt (G10/G92). Nach dem Einschalten der Motoren stimmt die Position nicht mehr.'), 'warn');
+      else if (e.code === 'clientRejected') notice(t('Eine weitere Telnet-Verbindung wurde abgewiesen: Die Maschine nimmt höchstens {n} gleichzeitig an.', { n: cfg.telnetMaxClients }), 'warn');
+      else if (e.code === 'baudMismatch') notice(t('Verbindung #{c} nutzt eine andere Baudrate als die Steuerung ({n} Baud). Eine echte Maschine liefert dann nur Zeichensalat.', { c: e.client ?? '?', n: cfg.serialBaud }), 'warn');
+      else if (e.code === 'rxOverflow') notice(t('Verbindung #{c} hat mehr gesendet, als in den Empfangspuffer ({n} Bytes) passt. Eine echte Steuerung würde Zeichen verlieren.', { c: e.client ?? '?', n: cfg.rxBuffer }), 'warn');
       else notice(t('Der Kopf ist bei X {x} / Y {y} gegen den Rahmen gefahren. Eine echte Maschine verliert dabei Schritte; die gemeldete Position stimmt danach nicht mehr.', { x: fmt(e.x, 1), y: fmt(e.y, 1) }), 'warn');
     } else if (e.type === 'alarm') {
       notice(alarmText(e.code), 'bad');
@@ -751,8 +758,8 @@ async function start() {
   requestAnimationFrame(frame);
 
   // ---------- settings ----------
-  async function openSettings() {
-    const c: Config = { ...cfg };
+  async function openSettings(start?: Config) {
+    const c: Config = { ...(start ?? cfg) };
     const lan = await api.lanAddresses().catch(() => [] as string[]);
     const num = (label: string, key: keyof Config, step = 1, min = 0) => {
       const el = h('input', { type: 'number', step, min, value: String(c[key]) });
@@ -764,9 +771,45 @@ async function start() {
       el.addEventListener('change', () => ((c as unknown as Record<string, boolean>)[key] = el.checked));
       return h('label', { class: 'check' }, el, ' ', label);
     };
-    const flavor = h('select', {}, h('option', { value: 'fluidnc' }, 'FluidNC 3.7'), h('option', { value: 'grbl' }, 'GRBL 1.1h'));
-    flavor.value = c.flavor;
-    flavor.addEventListener('change', () => (c.flavor = flavor.value as Config['flavor']));
+    const firmware = h('select', {},
+      h('option', { value: 'fluidnc' }, 'FluidNC 3.7'),
+      h('option', { value: 'grbl' }, 'GRBL 1.1h'),
+      h('option', { value: 'grblesp32' }, 'Grbl_Esp32 1.3a'),
+      h('option', { value: 'grblhal' }, 'grblHAL'));
+    firmware.value = c.firmware;
+    firmware.addEventListener('change', () => (c.firmware = firmware.value as Config['firmware']));
+    // machine profile: fills in the controller values below; the dialog opens again with them
+    const vendors = [...new Set(profiles.map((p) => p.vendor))];
+    const profileSel = h('select', {},
+      ...vendors.map((v) => h('optgroup', { label: v }, ...profiles.filter((p) => p.vendor === v).map((p) => h('option', { value: p.id }, p.name)))));
+    if (!profiles.some((p) => p.id === c.profile)) profileSel.prepend(h('option', { value: c.profile }, c.profile));
+    profileSel.value = c.profile;
+    profileSel.addEventListener('change', async () => {
+      const next = await api.profileConfig(profileSel.value, c);
+      dlg.close();
+      void openSettings(next);
+    });
+    // device preset from KizamuBeam (presets/devices/…json): becomes one profile per variant
+    const presetFile = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
+    presetFile.addEventListener('change', async () => {
+      const f = presetFile.files?.[0];
+      if (!f) return;
+      try {
+        const added = await api.importPreset(await f.text());
+        profiles = await api.profiles();
+        renderChips();
+        const next = await api.profileConfig(added[0].id, c);
+        dlg.close();
+        void openSettings(next);
+      } catch (err) {
+        note.textContent = t('Gerätevorlage nicht übernommen: {e}', { e: String(err) });
+      }
+    });
+    const presetBtn = h('button', { class: 'btn small', type: 'button', onclick: () => presetFile.click() }, t('Gerätevorlage laden …'));
+    const prof = profiles.find((p) => p.id === c.profile);
+    const profNote = prof
+      ? h('p', { class: 'muted small' }, prof.source, ...(prof.verified ? [] : [h('br'), t('Nicht am echten Gerät geprüft: Die Werte stammen aus Dokumentation und Quelltext.')]))
+      : null;
     const bedW = h('input', { type: 'number', min: 10, step: 1, value: String(c.bedW) });
     const bedH = h('input', { type: 'number', min: 10, step: 1, value: String(c.bedH) });
     bedW.addEventListener('change', () => (c.bedW = Number(bedW.value)));
@@ -789,6 +832,9 @@ async function start() {
       h('option', { value: String(0x11) }, '0x11 (RDC634XG)'),
       h('option', { value: String(0x38) }, '0x38 (RDL9635)'));
     magicSel.value = String(c.ruidaMagic);
+    const BAUDS = [9600, 19200, 38400, 57600, 115200, 230400, 250000, 460800, 921600, 1000000, 2000000];
+    const baudSel = h('select', { onchange: () => (c.serialBaud = Number(baudSel.value)) }, ...BAUDS.map((b) => h('option', { value: String(b) }, String(b))));
+    baudSel.value = String(c.serialBaud);
     const RES = [[640, 480], [1280, 720], [1600, 1200], [1920, 1080]];
     const resSel = h('select', {
       onchange: () => {
@@ -817,7 +863,9 @@ async function start() {
         h('label', {}, t('Seitenleiste')), sideSel),
       h('h3', {}, t('Steuerung')),
       h('div', { class: 'grid' },
-        h('label', {}, t('Firmware')), flavor,
+        h('label', {}, t('Maschinenprofil')), profileSel,
+        h('span', {}), h('div', {}, presetBtn, presetFile),
+        h('label', {}, t('Firmware')), firmware,
         h('label', {}, t('Fahrweg (mm)')), h('div', { class: 'pair' }, bedW, '×', bedH),
         ...num(t('Höchstgeschwindigkeit (mm/min)'), 'maxRate', 100, 60),
         ...num(t('Beschleunigung (mm/s²)'), 'accel', 50, 10),
@@ -826,18 +874,29 @@ async function start() {
         ...num(t('Laserleistung (W, optisch)'), 'laserWatts', 0.5, 0.1),
         ...num(t('Empfangspuffer (Bytes)'), 'rxBuffer', 1, 64),
         ...num(t('Plätze im Planer'), 'plannerBlocks', 1, 4)),
+      profNote,
       check(t('Laser-Modus ($32): Laser nur bei G1/G2/G3 an, M4 passt die Leistung an'), 'laserMode'),
       check(t('Endschalter vorhanden (Referenzfahrt $H)'), 'homing'),
       check(t('Nach dem Einschalten erst referenzieren (must_home)'), 'mustHome'),
       check(t('Weiche Grenzen ($20)'), 'softLimits'),
       check(t('Harte Grenzen ($21)'), 'hardLimits'),
+      h('div', { class: 'grid' }, ...num(t('Motoren aus nach (s ohne Bewegung, 0 = nie)'), 'motorsOffAfterS', 1, 0)),
+      check(t('Motoren aus löscht Position und Werkstück-Nullpunkt (Snapmaker Ray)'), 'motorsOffResetsPosition'),
       h('label', { class: 'check' }, mpos, ' ', t('Status mit Maschinenkoordinaten (MPos)')),
       h('label', { class: 'check' }, bf, ' ', t('Pufferstand im Status (Bf)')),
       h('h3', {}, t('Netzwerk')),
       h('div', { class: 'grid' },
         check(t('Telnet-Port'), 'telnetEnabled'), h('input', { type: 'number', min: 1, max: 65535, value: String(c.telnetPort), onchange: (e: Event) => (c.telnetPort = Number((e.target as HTMLInputElement).value)) }),
         check(t('WebSocket-Port'), 'wsEnabled'), h('input', { type: 'number', min: 1, max: 65535, value: String(c.wsPort), onchange: (e: Event) => (c.wsPort = Number((e.target as HTMLInputElement).value)) })),
+      h('div', { class: 'grid' }, ...num(t('Telnet-Verbindungen höchstens (0 = beliebig)'), 'telnetMaxClients', 1, 0)),
       check(t('Auch aus dem Netzwerk erreichbar (sonst nur von diesem Rechner)'), 'lan'),
+      h('h3', {}, t('Serieller Port (USB)')),
+      h('div', { class: 'grid' },
+        check(t('Virtueller serieller Port'), 'serialEnabled'), h('span', { class: 'mono small' }, '/tmp/kizamubeam-vm.serial'),
+        h('label', {}, t('Baudrate')), baudSel),
+      check(t('Öffnen des Ports startet die Steuerung neu (DTR-Reset wie bei Arduino/ESP32)'), 'serialResetOnOpen'),
+      check(t('Zeichen über den Empfangspuffer hinaus gehen verloren'), 'serialDropOverflow'),
+      h('p', { class: 'muted small' }, t('Nur unter macOS und Linux. Unter macOS lässt sich auf einem virtuellen Port keine Baudrate einstellen; die Prüfung der Baudrate gibt es daher nur unter Linux.')),
       h('h3', {}, t('Ruida (DSP)')),
       h('div', { class: 'grid' },
         check(t('Datenport (UDP)'), 'ruidaEnabled'), h('input', { type: 'number', min: 1, max: 65535, value: String(c.ruidaPort), onchange: (e: Event) => (c.ruidaPort = Number((e.target as HTMLInputElement).value)) }),
@@ -853,7 +912,7 @@ async function start() {
         ...num(t('Bilder pro Sekunde'), 'cameraFps', 1, 1),
         ...num(t('Linsenverzeichnung (%)'), 'cameraLens', 0.5, 0)),
       lan.length ? h('p', { class: 'muted small' }, t('Adresse im Netzwerk: {ip}', { ip: lan.join(', ') })) : null,
-      h('p', { class: 'muted small' }, t('Ports unter 1024 brauchen auf macOS und Linux Administratorrechte.')),
+      h('p', { class: 'muted small' }, t('Ports unter 1024 (z. B. Telnet 23) brauchen unter Linux Administratorrechte, unter macOS und Windows nicht.')),
       note,
       h('div', { class: 'buttons' },
         h('button', { class: 'btn', onclick: () => dlg.close() }, t('Abbrechen')),

@@ -3,13 +3,36 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Firmware the virtual machine answers like. Same names as `fw` in KizamuBeam's device presets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Flavor {
-    /// GRBL 1.1h
+pub enum Firmware {
+    /// GRBL 1.1h (Arduino boards)
     Grbl,
+    /// Grbl_Esp32 1.3a, the predecessor of FluidNC (Snapmaker Ray and other ESP32 boards)
+    #[serde(rename = "grblesp32")]
+    GrblEsp32,
+    /// grblHAL (32-bit boards: larger buffers)
+    Grblhal,
     /// FluidNC 3.x (GRBL compatible, plus $/path, $CD, [ESP800])
     Fluidnc,
+}
+
+/// Firmware family: firmwares of one family share a front end in `machine/` and differ only in
+/// details (welcome, line length, extra commands)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Grbl,
+}
+
+impl Firmware {
+    pub fn family(self) -> Family {
+        match self {
+            Firmware::Grbl | Firmware::GrblEsp32 | Firmware::Grblhal | Firmware::Fluidnc => {
+                Family::Grbl
+            }
+        }
+    }
 }
 
 /// Where the virtual camera sits
@@ -36,7 +59,12 @@ pub enum RuidaOrigin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
-    pub flavor: Flavor,
+    /// Machine profile the settings came from (see `profile`); only a label, all values below can
+    /// still be changed
+    pub profile: String,
+    /// Called `flavor` up to VM 0.5
+    #[serde(alias = "flavor")]
+    pub firmware: Firmware,
     /// Travel in mm (GRBL $130/$131, FluidNC axes/x/max_travel_mm)
     pub bed_w: f64,
     pub bed_h: f64,
@@ -70,8 +98,25 @@ pub struct Config {
     pub status_mask: u32,
     pub telnet_enabled: bool,
     pub telnet_port: u16,
+    /// Most Telnet connections at once, 0 = any number; further ones are closed at once
+    /// (Grbl_Esp32 accepts only one)
+    pub telnet_max_clients: u32,
     pub ws_enabled: bool,
     pub ws_port: u16,
+    /// Virtual serial port (pseudo terminal, macOS/Linux), see `serial`
+    pub serial_enabled: bool,
+    /// Baud rate of the controller's serial port; a program using another one reads garbage
+    pub serial_baud: u32,
+    /// Opening the serial port restarts the controller (DTR auto-reset of Arduino/ESP32 boards)
+    pub serial_reset_on_open: bool,
+    /// On a serial connection, characters beyond the receive buffer are lost, as in a real
+    /// controller's serial interrupt (Telnet/WebSocket only warn: TCP holds data back)
+    pub serial_drop_overflow: bool,
+    /// The motors switch off after this many seconds without motion (0 = they stay on)
+    pub motors_off_after_s: f64,
+    /// Switching the motors off resets machine position and work offset (Snapmaker Ray firmware:
+    /// "reset sys pos and WCO because disabling motor"), so a work origin set with G10 is lost
+    pub motors_off_resets_position: bool,
     /// Reachable from other computers on the network too (otherwise only 127.0.0.1)
     pub lan: bool,
     /// Optical laser power at 100 % in W; only used to burn the virtual material
@@ -99,7 +144,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            flavor: Flavor::Fluidnc,
+            profile: crate::profile::DEFAULT_PROFILE.into(),
+            firmware: Firmware::Fluidnc,
             bed_w: 400.0,
             bed_h: 400.0,
             max_rate: 6000.0,
@@ -118,8 +164,15 @@ impl Default for Config {
             status_mask: 1,
             telnet_enabled: true,
             telnet_port: 2323,
+            telnet_max_clients: 0,
             ws_enabled: true,
             ws_port: 8181,
+            serial_enabled: cfg!(unix),
+            serial_baud: 115_200,
+            serial_reset_on_open: true,
+            serial_drop_overflow: true,
+            motors_off_after_s: 0.0,
+            motors_off_resets_position: false,
             lan: false,
             laser_watts: 10.0,
             camera_enabled: true,
@@ -151,10 +204,26 @@ impl Config {
         self.junction_dev = clamp(self.junction_dev, 0.001, 1.0, d.junction_dev);
         self.arc_tolerance = clamp(self.arc_tolerance, 0.0005, 1.0, d.arc_tolerance);
         self.s_max = clamp(self.s_max, 1.0, 100_000.0, d.s_max);
+        self.motors_off_after_s = clamp(self.motors_off_after_s, 0.0, 86_400.0, 0.0);
         self.homing_rate = clamp(self.homing_rate, 60.0, 600_000.0, d.homing_rate);
         self.rx_buffer = self.rx_buffer.clamp(64, 65_536);
         self.planner_blocks = self.planner_blocks.clamp(4, 256);
         self.laser_watts = clamp(self.laser_watts, 0.1, 500.0, d.laser_watts);
+        if !matches!(
+            self.serial_baud,
+            9600 | 19200
+                | 38400
+                | 57600
+                | 115_200
+                | 230_400
+                | 250_000
+                | 460_800
+                | 921_600
+                | 1_000_000
+                | 2_000_000
+        ) {
+            self.serial_baud = d.serial_baud;
+        }
         self.camera_width = self.camera_width.clamp(160, 3840);
         self.camera_height = self.camera_height.clamp(120, 2160);
         self.camera_fps = clamp(self.camera_fps, 1.0, 30.0, d.camera_fps);

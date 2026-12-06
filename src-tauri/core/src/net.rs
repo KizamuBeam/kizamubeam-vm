@@ -25,7 +25,7 @@ const TICK: Duration = Duration::from_millis(2);
 #[serde(rename_all = "camelCase")]
 pub struct ClientInfo {
     pub id: ClientId,
-    /// "telnet", "ws" or "ruida"
+    /// "telnet", "ws", "serial" or "ruida"
     pub kind: &'static str,
     pub addr: String,
 }
@@ -39,6 +39,8 @@ pub struct ServerInfo {
     pub camera: Option<Result<String, String>>,
     /// Ruida data port (UDP); the keypad port is ruida_jog_port
     pub ruida: Option<Result<String, String>>,
+    /// virtual serial port: link → device
+    pub serial: Option<Result<String, String>>,
 }
 
 struct Listener {
@@ -153,6 +155,21 @@ impl Runner {
                 },
             );
         }
+        if cfg.serial_enabled {
+            let stop = Arc::new(AtomicBool::new(false));
+            info.serial = Some(
+                match crate::serial::start(self.shared.clone(), stop.clone()) {
+                    Ok((addr, handle)) => {
+                        self.listeners.push(Listener {
+                            stop,
+                            handle: Some(handle),
+                        });
+                        Ok(addr)
+                    }
+                    Err(e) => Err(e),
+                },
+            );
+        }
         if cfg.ruida_enabled {
             let stop = Arc::new(AtomicBool::new(false));
             info.ruida = Some(
@@ -203,6 +220,7 @@ impl Runner {
             old.lan,
             old.camera_enabled,
             old.camera_port,
+            old.serial_enabled,
             (old.ruida_enabled, old.ruida_port, old.ruida_jog_port),
         ) != (
             new.telnet_enabled,
@@ -212,6 +230,7 @@ impl Runner {
             new.lan,
             new.camera_enabled,
             new.camera_port,
+            new.serial_enabled,
             (new.ruida_enabled, new.ruida_port, new.ruida_jog_port),
         ) {
             self.restart_servers();
@@ -318,6 +337,15 @@ fn accept_loop(l: TcpListener, s: Arc<Shared>, stop: Arc<AtomicBool>, ws: bool) 
     while !stop.load(Ordering::SeqCst) && !s.stop.load(Ordering::SeqCst) {
         match l.accept() {
             Ok((stream, addr)) => {
+                if !ws && telnet_full(&s) {
+                    // like Grbl_Esp32: the new connection is closed, the old one keeps the machine
+                    let mut m = s.machine.lock().unwrap();
+                    m.report("clientRejected", None);
+                    drop(m);
+                    flush(&s);
+                    drop(stream);
+                    continue;
+                }
                 let s2 = s.clone();
                 let st = stop.clone();
                 thread::spawn(move || {
@@ -333,6 +361,19 @@ fn accept_loop(l: TcpListener, s: Arc<Shared>, stop: Arc<AtomicBool>, ws: bool) 
             Err(_) => thread::sleep(Duration::from_millis(200)),
         }
     }
+}
+
+/// All Telnet places taken (telnet_max_clients)
+fn telnet_full(s: &Shared) -> bool {
+    let max = s.machine.lock().unwrap().cfg.telnet_max_clients as usize;
+    max > 0
+        && s.clients
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|c| c.0.kind == "telnet")
+            .count()
+            >= max
 }
 
 pub(crate) fn register_client(
@@ -520,6 +561,38 @@ mod tests {
             }
         }
         panic!("{want} nicht erhalten: {lines:?}");
+    }
+
+    #[test]
+    fn telnet_client_limit_closes_further_connections() {
+        let port = free_port();
+        let r = Runner::start(Config {
+            telnet_port: port,
+            telnet_max_clients: 1,
+            ws_enabled: false,
+            serial_enabled: false,
+            ..Config::default()
+        });
+        let first = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let t0 = Instant::now();
+        while r.clients().is_empty() && t0.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut second = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        second
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(second.read(&mut buf).unwrap_or(0), 0, "closed at once");
+        assert_eq!(r.clients().len(), 1);
+        assert!(r.take_events().iter().any(|e| matches!(
+            e,
+            Event::Warning {
+                code: "clientRejected",
+                ..
+            }
+        )));
+        drop(first);
     }
 
     #[test]
