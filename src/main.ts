@@ -586,7 +586,7 @@ async function start() {
     };
     const prof = profiles.find((p) => p.id === cfg.profile);
     chips.append(h('span', { class: 'chip', title: prof?.source ?? '' }, `${t('Profil')}: ${prof ? (prof.name.startsWith(prof.vendor) ? prof.name : `${prof.vendor} ${prof.name}`) : cfg.profile}`));
-    chips.append(chip(t('Telnet'), info.telnet), chip(t('WebSocket'), info.ws, 'ws://'), chip(t('Ruida'), info.ruida, 'udp://'), chip(t('Kamera'), info.camera, 'http://'));
+    chips.append(chip(t('Telnet'), info.telnet), chip(t('WebSocket'), info.ws, 'ws://'), chip(t('Ruida'), info.ruida, 'udp://'), chip(t('Seriell'), info.serial), chip(t('Kamera'), info.camera, 'http://'));
     renderCamera(-1);
   };
 
@@ -649,7 +649,7 @@ async function start() {
     if (key === lastClients) return;
     lastClients = key;
     clientsBox.replaceChildren(
-      ...(list.length ? list.map((c) => h('div', { class: 'client' }, h('span', { class: 'tag' }, `#${c.id}`), ` ${c.kind === 'ws' ? 'WebSocket' : c.kind === 'ruida' ? 'Ruida (UDP)' : 'Telnet'} · ${c.addr}`)) : [h('p', { class: 'muted' }, t('Noch keine Verbindung.'))]),
+      ...(list.length ? list.map((c) => h('div', { class: 'client' }, h('span', { class: 'tag' }, `#${c.id}`), ` ${c.kind === 'ws' ? 'WebSocket' : c.kind === 'ruida' ? 'Ruida (UDP)' : c.kind === 'serial' ? t('Seriell') : 'Telnet'} · ${c.addr}`)) : [h('p', { class: 'muted' }, t('Noch keine Verbindung.'))]),
     );
   };
 
@@ -671,7 +671,9 @@ async function start() {
       const el = h('div', { class: `l ${e.dir}${e.status ? ' st' : ''}` }, h('span', { class: 'who' }, who), e.text);
       log.append(el);
     } else if (e.type === 'warning') {
-      if (e.code === 'rxOverflow') notice(t('Verbindung #{c} hat mehr gesendet, als in den Empfangspuffer ({n} Bytes) passt. Eine echte Steuerung würde Zeichen verlieren.', { c: e.client ?? '?', n: cfg.rxBuffer }), 'warn');
+      if (e.code === 'clientRejected') notice(t('Eine weitere Telnet-Verbindung wurde abgewiesen: Die Maschine nimmt höchstens {n} gleichzeitig an.', { n: cfg.telnetMaxClients }), 'warn');
+      else if (e.code === 'baudMismatch') notice(t('Verbindung #{c} nutzt eine andere Baudrate als die Steuerung ({n} Baud). Eine echte Maschine liefert dann nur Zeichensalat.', { c: e.client ?? '?', n: cfg.serialBaud }), 'warn');
+      else if (e.code === 'rxOverflow') notice(t('Verbindung #{c} hat mehr gesendet, als in den Empfangspuffer ({n} Bytes) passt. Eine echte Steuerung würde Zeichen verlieren.', { c: e.client ?? '?', n: cfg.rxBuffer }), 'warn');
       else notice(t('Der Kopf ist bei X {x} / Y {y} gegen den Rahmen gefahren. Eine echte Maschine verliert dabei Schritte; die gemeldete Position stimmt danach nicht mehr.', { x: fmt(e.x, 1), y: fmt(e.y, 1) }), 'warn');
     } else if (e.type === 'alarm') {
       notice(alarmText(e.code), 'bad');
@@ -807,6 +809,9 @@ async function start() {
       h('option', { value: String(0x11) }, '0x11 (RDC634XG)'),
       h('option', { value: String(0x38) }, '0x38 (RDL9635)'));
     magicSel.value = String(c.ruidaMagic);
+    const BAUDS = [9600, 19200, 38400, 57600, 115200, 230400, 250000, 460800, 921600, 1000000, 2000000];
+    const baudSel = h('select', { onchange: () => (c.serialBaud = Number(baudSel.value)) }, ...BAUDS.map((b) => h('option', { value: String(b) }, String(b))));
+    baudSel.value = String(c.serialBaud);
     const RES = [[640, 480], [1280, 720], [1600, 1200], [1920, 1080]];
     const resSel = h('select', {
       onchange: () => {
@@ -857,7 +862,14 @@ async function start() {
       h('div', { class: 'grid' },
         check(t('Telnet-Port'), 'telnetEnabled'), h('input', { type: 'number', min: 1, max: 65535, value: String(c.telnetPort), onchange: (e: Event) => (c.telnetPort = Number((e.target as HTMLInputElement).value)) }),
         check(t('WebSocket-Port'), 'wsEnabled'), h('input', { type: 'number', min: 1, max: 65535, value: String(c.wsPort), onchange: (e: Event) => (c.wsPort = Number((e.target as HTMLInputElement).value)) })),
+      h('div', { class: 'grid' }, ...num(t('Telnet-Verbindungen höchstens (0 = beliebig)'), 'telnetMaxClients', 1, 0)),
       check(t('Auch aus dem Netzwerk erreichbar (sonst nur von diesem Rechner)'), 'lan'),
+      h('h3', {}, t('Serieller Port (USB)')),
+      h('div', { class: 'grid' },
+        check(t('Virtueller serieller Port'), 'serialEnabled'), h('span', { class: 'mono small' }, '/tmp/kizamubeam-vm.serial'),
+        h('label', {}, t('Baudrate')), baudSel),
+      check(t('Öffnen des Ports startet die Steuerung neu (DTR-Reset wie bei Arduino/ESP32)'), 'serialResetOnOpen'),
+      h('p', { class: 'muted small' }, t('Nur unter macOS und Linux. Unter macOS lässt sich auf einem virtuellen Port keine Baudrate einstellen; die Prüfung der Baudrate gibt es daher nur unter Linux.')),
       h('h3', {}, t('Ruida (DSP)')),
       h('div', { class: 'grid' },
         check(t('Datenport (UDP)'), 'ruidaEnabled'), h('input', { type: 'number', min: 1, max: 65535, value: String(c.ruidaPort), onchange: (e: Event) => (c.ruidaPort = Number((e.target as HTMLInputElement).value)) }),
@@ -873,7 +885,7 @@ async function start() {
         ...num(t('Bilder pro Sekunde'), 'cameraFps', 1, 1),
         ...num(t('Linsenverzeichnung (%)'), 'cameraLens', 0.5, 0)),
       lan.length ? h('p', { class: 'muted small' }, t('Adresse im Netzwerk: {ip}', { ip: lan.join(', ') })) : null,
-      h('p', { class: 'muted small' }, t('Ports unter 1024 brauchen auf macOS und Linux Administratorrechte.')),
+      h('p', { class: 'muted small' }, t('Ports unter 1024 (z. B. Telnet 23) brauchen unter Linux Administratorrechte, unter macOS und Windows nicht.')),
       note,
       h('div', { class: 'buttons' },
         h('button', { class: 'btn', onclick: () => dlg.close() }, t('Abbrechen')),

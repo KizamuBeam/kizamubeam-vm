@@ -380,6 +380,11 @@ impl Machine {
         self.out.push(Out { to, text });
     }
 
+    /// Report an anomaly of a connection (transport layer: rejected client, wrong baud rate …)
+    pub fn report(&mut self, code: &'static str, client: Option<ClientId>) {
+        self.warn(code, client);
+    }
+
     fn warn(&mut self, code: &'static str, client: Option<ClientId>) {
         let h = self.head();
         self.events.push(Event::Warning {

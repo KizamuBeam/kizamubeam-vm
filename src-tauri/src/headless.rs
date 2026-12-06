@@ -15,6 +15,8 @@ Optionen für --headless (sonst gelten die gespeicherten Einstellungen):
   --camera-port N   Kamera-Port (Standard 8282, 0 = aus; ohne Fenster gibt es kein Bild)
   --ruida-port N    Ruida-Datenport UDP (Standard 50200, 0 = aus); Tastenport = N + 7
   --ruida-origin O  Ruida-Nullpunkt: top-right (Standard), top-left, bottom-left, bottom-right
+  --serial-baud N   Baudrate des virtuellen seriellen Ports (/tmp/kizamubeam-vm.serial)
+  --no-serial       kein virtueller serieller Port
   --lan             auch aus dem Netzwerk erreichbar (sonst nur 127.0.0.1)
   --profile ID      Maschinenprofil, z. B. generic.grbl (vor allen anderen Optionen angewendet)
   --profiles        verfügbare Maschinenprofile auflisten
@@ -75,6 +77,14 @@ pub fn run(args: &[String]) -> i32 {
                 it.next();
             }
             "--lan" => cfg.lan = true,
+            "--no-serial" => cfg.serial_enabled = false,
+            "--serial-baud" => match it.next().and_then(|v| v.parse().ok()) {
+                Some(b) => (cfg.serial_enabled, cfg.serial_baud) = (true, b),
+                None => {
+                    eprintln!("--serial-baud: Zahl erwartet");
+                    return 2;
+                }
+            },
             "--grbl" => cfg.firmware = Firmware::Grbl,
             "--telnet-port" => match num("--telnet-port") {
                 Some(0) => cfg.telnet_enabled = false,
@@ -140,6 +150,7 @@ pub fn run(args: &[String]) -> i32 {
         ("Telnet", info.telnet),
         ("WebSocket", info.ws),
         ("Ruida (UDP)", info.ruida),
+        ("Seriell", info.serial),
         ("Kamera", info.camera),
     ] {
         match r {

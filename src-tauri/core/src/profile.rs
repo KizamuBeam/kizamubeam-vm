@@ -22,6 +22,7 @@ const HOST_KEYS: &[&str] = &[
     "telnetPort",
     "wsEnabled",
     "wsPort",
+    "serialEnabled",
     "laserWatts",
     "cameraEnabled",
     "cameraPort",
@@ -127,10 +128,12 @@ mod tests {
 
     #[test]
     fn applying_keeps_host_settings_and_resets_the_machine() {
-        let mut cur = Config::default();
-        cur.telnet_port = 3333;
-        cur.camera_enabled = false;
-        cur.bed_w = 123.0;
+        let cur = Config {
+            telnet_port: 3333,
+            camera_enabled: false,
+            bed_w: 123.0,
+            ..Config::default()
+        };
         let c = find("generic.grbl").unwrap().apply(&cur).unwrap();
         assert_eq!(c.firmware, Firmware::Grbl);
         assert_eq!(c.profile, "generic.grbl");

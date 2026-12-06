@@ -13,6 +13,7 @@ pub mod net;
 pub mod profile;
 pub mod ruida;
 mod ruida_net;
+pub mod serial;
 
 pub use config::{CameraMount, Config, Firmware, RuidaOrigin};
 pub use machine::{ClientId, Event, Machine, Out, Segment, Snapshot};

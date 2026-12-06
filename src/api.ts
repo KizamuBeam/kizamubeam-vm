@@ -26,8 +26,15 @@ export interface Config {
   statusMask: number;
   telnetEnabled: boolean;
   telnetPort: number;
+  /** most Telnet connections at once, 0 = any */
+  telnetMaxClients: number;
   wsEnabled: boolean;
   wsPort: number;
+  /** virtual serial port (pseudo terminal, macOS/Linux) */
+  serialEnabled: boolean;
+  serialBaud: number;
+  /** opening the port restarts the controller (DTR auto-reset) */
+  serialResetOnOpen: boolean;
   lan: boolean;
   /** optical laser power at 100 % in W (for burning the virtual material) */
   laserWatts: number;
@@ -75,13 +82,13 @@ export interface Snapshot {
 
 export type VmEvent =
   | { type: 'console'; client: number; dir: 'in' | 'out' | 'rt'; text: string; status: boolean }
-  | { type: 'warning'; code: 'rxOverflow' | 'frameHit'; client: number | null; x: number; y: number }
+  | { type: 'warning'; code: 'rxOverflow' | 'frameHit' | 'clientRejected' | 'baudMismatch'; client: number | null; x: number; y: number }
   | { type: 'alarm'; code: number }
   | { type: 'configChanged' };
 
 export interface ClientInfo {
   id: number;
-  kind: 'telnet' | 'ws' | 'ruida';
+  kind: 'telnet' | 'ws' | 'serial' | 'ruida';
   addr: string;
 }
 
@@ -114,6 +121,7 @@ export interface ServerInfo {
   ws: Res;
   camera: Res;
   ruida: Res;
+  serial: Res;
 }
 
 export const hasNative = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;

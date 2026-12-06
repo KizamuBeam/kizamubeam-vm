@@ -91,8 +91,17 @@ pub struct Config {
     pub status_mask: u32,
     pub telnet_enabled: bool,
     pub telnet_port: u16,
+    /// Most Telnet connections at once, 0 = any number; further ones are closed at once
+    /// (Grbl_Esp32 accepts only one)
+    pub telnet_max_clients: u32,
     pub ws_enabled: bool,
     pub ws_port: u16,
+    /// Virtual serial port (pseudo terminal, macOS/Linux), see `serial`
+    pub serial_enabled: bool,
+    /// Baud rate of the controller's serial port; a program using another one reads garbage
+    pub serial_baud: u32,
+    /// Opening the serial port restarts the controller (DTR auto-reset of Arduino/ESP32 boards)
+    pub serial_reset_on_open: bool,
     /// Reachable from other computers on the network too (otherwise only 127.0.0.1)
     pub lan: bool,
     /// Optical laser power at 100 % in W; only used to burn the virtual material
@@ -140,8 +149,12 @@ impl Default for Config {
             status_mask: 1,
             telnet_enabled: true,
             telnet_port: 2323,
+            telnet_max_clients: 0,
             ws_enabled: true,
             ws_port: 8181,
+            serial_enabled: cfg!(unix),
+            serial_baud: 115_200,
+            serial_reset_on_open: true,
             lan: false,
             laser_watts: 10.0,
             camera_enabled: true,
@@ -177,6 +190,21 @@ impl Config {
         self.rx_buffer = self.rx_buffer.clamp(64, 65_536);
         self.planner_blocks = self.planner_blocks.clamp(4, 256);
         self.laser_watts = clamp(self.laser_watts, 0.1, 500.0, d.laser_watts);
+        if !matches!(
+            self.serial_baud,
+            9600 | 19200
+                | 38400
+                | 57600
+                | 115_200
+                | 230_400
+                | 250_000
+                | 460_800
+                | 921_600
+                | 1_000_000
+                | 2_000_000
+        ) {
+            self.serial_baud = d.serial_baud;
+        }
         self.camera_width = self.camera_width.clamp(160, 3840);
         self.camera_height = self.camera_height.clamp(120, 2160);
         self.camera_fps = clamp(self.camera_fps, 1.0, 30.0, d.camera_fps);
